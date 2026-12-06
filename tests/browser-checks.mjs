@@ -38,7 +38,7 @@ try{
        assert.equal(analytics.token,'31aa2017f59545979f5ee699ec0c229c');
        assert.equal(await p.locator('script[data-cf-beacon]').count(),1);
        await p.locator('.osc-nav').waitFor({timeout:5000});
-       const labTitle=(await p.locator('main .tool h3').textContent()).trim();
+       const labTitle=(await p.locator('main .tool h3').first().textContent()).trim();
        const labFeedback=p.locator('.osc-lab-feedback');
        assert.equal(await labFeedback.count(),1);assert.equal(await labFeedback.getAttribute('target'),'_blank');
        assert.ok(await labFeedback.isVisible(),path+' feedback link must be visible');
