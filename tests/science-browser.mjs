@@ -1,9 +1,14 @@
-import { chromium } from 'playwright';
+import { chromium, firefox, webkit } from 'playwright';
 import assert from 'node:assert/strict';
 const base=process.env.OSC_BASE||'http://127.0.0.1:8000/';
-const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||undefined});
+const browserTypes={chromium,firefox,webkit};
+const browserName=process.env.PW_BROWSER||'chromium';
+if(!browserTypes[browserName])throw new Error('PW_BROWSER must be chromium, firefox, or webkit');
+const browser=await browserTypes[browserName].launch({headless:true,executablePath:browserName==='chromium'?process.env.CHROMIUM_PATH||undefined:undefined});
 const page=await browser.newPage({reducedMotion:'reduce'});
 let count=0, failures=[], coverage=new Set();
+const pageErrors=[];
+page.on('pageerror',e=>pageErrors.push(e.message));
 async function lab(name,fn){
  try{
  await page.goto(base+name+'.html',{waitUntil:'domcontentloaded'});
@@ -62,4 +67,27 @@ await lab('photoelectric',async()=>{for(const [f,w,v,i] of [[8,2,0,1],[10,3,1,2]
 await lab('polarization',async()=>{for(const [a,b,m,third,linear] of [[0,90,45,false,false],[0,90,45,true,false],[20,65,40,true,true]]){const q=await page.evaluate(args=>model(...args),[a,b,m,third,linear]),c=x=>Math.cos(x*Math.PI/180)**2,first=linear?c(a):.5,mid=third?first*c(m-a):first,out=mid*c(b-(third?m:a));near(q.first,first,1e-10,1e-10);near(q.mid,mid,1e-10,1e-10);near(q.out,out,1e-10,1e-10)}});
 await lab('rms-speed',async()=>{for(const [T,M] of [[100,2],[300,28],[1200,40]]){const actual=await page.evaluate(([T,M])=>rms(T,M),[T,M]);near(actual,Math.sqrt(3*8.314*T/(M/1000)),1e-10,1e-10)}});
 check(coverage.size===43,'Scientific test coverage includes all 43 laboratories');
-await browser.close();console.log(JSON.stringify({assertions:count,covered:[...coverage],failures},null,2));if(failures.length)process.exitCode=1;
+// Boundary and seeded random stress are separate from the formula references above.
+let seed=0x0c1a55;
+function random(){seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/0x100000000}
+for(const name of [...coverage].sort()){
+ await page.goto(base+name+'.html',{waitUntil:'domcontentloaded'});await page.locator('.osc-nav').waitFor();
+ const controls=await page.locator('main input[type=range]').evaluateAll(es=>es.filter(e=>!e.disabled).map(e=>({id:e.id,min:Number(e.min),max:Number(e.max),step:Number(e.step)||1,value:Number(e.value)})));
+ for(const c of controls){
+   for(const value of [c.min,c.max,c.value]){
+     const result=await page.evaluate(({id,value})=>{const e=document.getElementById(id);e.value=String(value);e.dispatchEvent(new Event('input',{bubbles:true}));const exact=e.nextElementSibling?.querySelector('input[type=number]');return {value:Number(e.value),exact:exact?.value??null,text:document.querySelector('main .tool')?.innerText||'',invalidSvg:[...document.querySelectorAll('main .tool svg [d],main .tool svg [points],main .tool svg [cx],main .tool svg [cy]')].some(n=>Array.from(n.attributes).some(a=>/NaN/.test(a.value)))}},{id:c.id,value});
+     assert.equal(result.value,value,name+' '+c.id+' boundary value accepted');
+     if(result.exact!==null)assert.equal(Number(result.exact),result.value,name+' '+c.id+' exact control sync');
+     assert.ok(!/\bNaN\b/.test(result.text),name+' '+c.id+' boundary produced NaN');
+     assert.equal(result.invalidSvg,false,name+' '+c.id+' boundary produced invalid graph geometry');
+     count++;
+   }
+   const value=c.min+(c.max-c.min)*random(),steps=Math.round((value-c.min)/c.step),randomValue=Math.min(c.max,c.min+steps*c.step);
+   const result=await page.evaluate(({id,value})=>{const e=document.getElementById(id);e.value=String(value);e.dispatchEvent(new Event('input',{bubbles:true}));return {value:Number(e.value),text:document.querySelector('main .tool')?.innerText||''}},{id:c.id,value:randomValue});
+   assert.ok(Number.isFinite(result.value),name+' '+c.id+' seeded random input finite');
+   assert.ok(!/\bNaN\b/.test(result.text),name+' '+c.id+' seeded random input produced NaN');
+   count++;
+ }
+}
+assert.equal(pageErrors.length,0,'No browser runtime exceptions across scientific and boundary checks: '+pageErrors.join(' | '));
+await browser.close();console.log(JSON.stringify({browser:browserName,assertions:count,covered:[...coverage].sort(),rangeBoundaryAndSeededChecks:true,failures},null,2));if(failures.length)process.exitCode=1;

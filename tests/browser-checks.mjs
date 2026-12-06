@@ -1,7 +1,10 @@
-import { chromium } from 'playwright';
+import { chromium, firefox, webkit } from 'playwright';
 import assert from 'node:assert/strict';
 const base=process.env.OSC_BASE||'http://127.0.0.1:8000/';
-const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||undefined});
+const browserTypes={chromium,firefox,webkit};
+const browserName=process.env.PW_BROWSER||'chromium';
+if(!browserTypes[browserName])throw new Error('PW_BROWSER must be chromium, firefox, or webkit');
+const browser=await browserTypes[browserName].launch({headless:true,executablePath:browserName==='chromium'?process.env.CHROMIUM_PATH||undefined:undefined});
 const errors=[];let count=0;
 try{
  const page=await browser.newPage({viewport:{width:1280,height:900}});
@@ -24,8 +27,9 @@ try{
  const paths=await page.locator('a.tile').evaluateAll(a=>a.map(x=>x.getAttribute('href')));
  assert.equal(paths.length,43);assert.equal(new Set(paths).size,43);
  for(const path of paths){
-   for(const viewport of [{width:1280,height:900},{width:390,height:844}]){
-     const context=await browser.newContext({viewport,hasTouch:viewport.width<500,isMobile:viewport.width<500,reducedMotion:'reduce'});
+   const initialValues={};
+   for(const viewport of [{width:1280,height:900},{width:768,height:1024},{width:390,height:844}]){
+     const context=await browser.newContext({viewport,hasTouch:viewport.width<=768,reducedMotion:'reduce'});
      const p=await context.newPage();
      await p.route('https://static.cloudflareinsights.com/**',r=>r.abort());
      p.on('pageerror',e=>errors.push(path+' '+viewport.width+' runtime: '+e.message));
@@ -53,18 +57,38 @@ try{
        const controls=await p.locator('.osc-exact-row input').count();
        assert.equal(controls,n-(path==='acoustic-impedance.html'?2:0));
        const keys=await p.locator('main input[type=range]').evaluateAll(a=>a.map(x=>x.id));
+       if(viewport.width===1280)Object.assign(initialValues,await p.locator('main input[type=range]').evaluateAll(a=>Object.fromEntries(a.map(x=>[x.id,x.value]))));
        for(const id of keys){
-         await p.evaluate(id=>{const e=document.getElementById(id);if(!e||e.disabled)return;const original=e.value;for(const value of [e.min,e.max,original]){e.value=value;e.dispatchEvent(new Event('input',{bubbles:true}));}},id);
+         const bounds=await p.evaluate(id=>{const e=document.getElementById(id);return e?{min:e.min,max:e.max,value:e.value,disabled:e.disabled}:null},id);
+         if(!bounds||bounds.disabled)continue;
+         for(const value of [bounds.min,bounds.max,bounds.value]){
+           const synced=await p.evaluate(({id,value})=>{const e=document.getElementById(id);e.value=value;e.dispatchEvent(new Event('input',{bubbles:true}));return {range:e.value,exact:e.nextElementSibling?.querySelector('input[type=number]')?.value??null}}, {id,value});
+           if(synced.exact!==null)assert.equal(Number(synced.exact),Number(synced.range),path+' '+id+' exact input follows range boundary');
+         }
        }
        const edits=p.locator('.osc-exact-row input');
-       if(await edits.count()){let e=edits.first();if(await e.isVisible()){await e.fill(await e.getAttribute('min')||'0');await e.press('Tab');}}
+       for(let i=0;i<await edits.count();i++){
+         const e=edits.nth(i);
+         if(!await e.isVisible())continue;
+         const bounds={min:await e.getAttribute('min')||'0',max:await e.getAttribute('max')||'100'};
+         for(const value of [bounds.min,bounds.max]){
+           await e.fill(value);await e.press('Tab');
+           const synced=await e.evaluate(el=>({exact:el.value,range:el.parentElement.previousElementSibling?.value}));
+           assert.equal(synced.exact,synced.range,path+' exact input updates its slider');
+         }
+       }
        await p.waitForTimeout(100);
        if(await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth+8))errors.push(path+' '+viewport.width+' horizontal overflow');
        const slower=p.locator('button').filter({hasText:/Slower/i}).first();
        if(await slower.count()&&await slower.isEnabled())await slower.click();
        const faster=p.locator('button').filter({hasText:/Faster/i}).first();
        if(await faster.count()&&await faster.isEnabled())await faster.click();
-       await p.locator('.osc-reset').click();await p.locator('.osc-nav').waitFor({timeout:5000});
+       const reset=p.locator('.osc-reset');
+       if(viewport.width<=768){const box=await reset.boundingBox();await p.touchscreen.tap(box.x+box.width/2,box.y+box.height/2)}
+       else await reset.click();
+       await p.waitForLoadState('domcontentloaded');await p.locator('.osc-nav').waitFor({timeout:5000});
+       const resetValues=await p.locator('main input[type=range]').evaluateAll(a=>Object.fromEntries(a.map(x=>[x.id,x.value])));
+       assert.deepEqual(resetValues,initialValues,path+' reset restores default slider values');
        count++;console.log('PASS',path,viewport.width);
      }catch(e){errors.push(path+' '+viewport.width+' '+e.message)}
      await context.close();
@@ -76,6 +100,18 @@ try{
  await page.locator('#move').click();let part=page.locator('[data-part="1"]').first(),r=await part.boundingBox();await page.mouse.move(r.x+r.width/2,r.y+r.height/2);await page.mouse.down();await page.mouse.move(r.x+r.width/2,r.y+r.height/2+60,{steps:8});await page.mouse.up();assert.match(await page.locator('#result').innerText(),/0\.599 A/);
  await page.goto(base+'induction.html');await page.locator('#restart').click();await page.locator('#slower').click();assert.match(await page.locator('#rateLabel').innerText(),/0\.5/);await page.locator('#freeze').click();let before=await page.locator('#magnet').getAttribute('transform');await page.waitForTimeout(300);assert.equal(await page.locator('#magnet').getAttribute('transform'),before);
  await page.goto(base+'lenses.html');await page.locator('#zoomOut').click();assert.match(await page.locator('#rangeLabel').innerText(),/80/);await page.locator('#zoomIn').click();assert.match(await page.locator('#rangeLabel').innerText(),/40/);
+ const touchContext=await browser.newContext({viewport:{width:390,height:844},hasTouch:true});
+ const touchPage=await touchContext.newPage();
+ await touchPage.goto(base+'circuit-builder.html');await touchPage.locator('#parallel').click();await touchPage.locator('#move').click();
+ const originalX=await touchPage.evaluate(()=>parts[1].x);
+ const board=touchPage.locator('#board'),component=touchPage.locator('[data-part="1"]'),box=await component.boundingBox(),boardBox=await board.boundingBox();
+ await board.evaluate(svg=>{svg.setPointerCapture=()=>{}});
+ const x=box.x+box.width/2,y=box.y+box.height/2,pointer={pointerId:41,pointerType:'touch',isPrimary:true,button:0,buttons:1,bubbles:true,clientX:x,clientY:y};
+ await component.dispatchEvent('pointerdown',pointer);
+ await board.dispatchEvent('pointermove',{...pointer,clientX:x+boardBox.width*50/720});
+ await board.dispatchEvent('pointerup',{...pointer,buttons:0});
+ assert.equal(await touchPage.evaluate(()=>parts[1].x),originalX+1,'Touch pointer drag moves circuit component by one grid cell');
+ await touchContext.close();
  await page.close();
 }catch(e){errors.push('Targeted browser checks: '+e.message)}
 finally{await browser.close()}

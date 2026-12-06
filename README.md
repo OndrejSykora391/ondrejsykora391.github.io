@@ -6,7 +6,9 @@ Website: <https://open-science-learning.github.io/>
 
 ## Development and tests
 
-The site is a static website with no build step. To run the regression checks locally, serve this directory over HTTP and run `node tests/browser-checks.mjs` and `node tests/science-browser.mjs`. The checks use Playwright and Chromium. GitHub Actions runs both test scripts on pushes and pull requests to `main`.
+The site is a static website with no build step. Serve this directory over HTTP, install Playwright, then run `node tests/browser-checks.mjs`, `node tests/science-browser.mjs`, and `node tests/accessibility-browser.mjs`. Set `PW_BROWSER` to `chromium`, `firefox`, or `webkit` to select a browser. GitHub Actions runs the suites on all three engines for pushes and pull requests. A weekly performance baseline is recorded separately. See [.github/QA.md](.github/QA.md) for coverage and limitations.
+
+The repository Actions secret `OSC_ANONYMITY_DENYLIST` is required for the private-string scan. Set it to newline-separated identity terms; values and matched text are never printed in logs. Fork pull requests cannot access repository secrets, so that scan is skipped for those runs.
 
 ## Licensing
 
